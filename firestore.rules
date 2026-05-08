@@ -1,0 +1,69 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+    
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidAnalysis(data) {
+      return data.keys().hasAll(['analystName', 'storyTitle', 'event', 'analysisText', 'createdAt', 'likes', 'likedBy', 'views']) &&
+             data.analystName is string && data.analystName.size() > 0 && data.analystName.size() < 100 &&
+             data.storyTitle is string && data.storyTitle.size() > 0 && data.storyTitle.size() < 200 &&
+             data.event is string && data.event.size() > 0 && data.event.size() < 200 &&
+             data.analysisText is string && data.analysisText.size() > 0 && data.analysisText.size() < 10000 &&
+             data.likes is number && data.likes >= 0 &&
+             data.views is number && data.views >= 0 &&
+             data.likedBy is list &&
+             data.createdAt is timestamp &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() < 2000000)) &&
+             (!('deviceId' in data) || (data.deviceId is string));
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role']) &&
+             data.uid == request.auth.uid &&
+             data.displayName is string && data.displayName.size() > 0 && data.displayName.size() < 100 &&
+             data.email is string && isValidEmail(data.email) &&
+             data.role in ['admin', 'user'];
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /analyses/{analysisId} {
+      allow read: if true; // Publicly readable as it's a library
+      allow create: if isValidAnalysis(request.resource.data);
+      allow update: if isValidAnalysis(request.resource.data) &&
+                    (
+                      // Allow anyone to like/unlike or increment views
+                      (
+                        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes', 'likedBy', 'views']) &&
+                        (
+                          math.abs(request.resource.data.likes - resource.data.likes) <= 1 ||
+                          request.resource.data.views == resource.data.views + 1
+                        )
+                      ) ||
+                      // Or if authenticated (for future admin/owner features)
+                      isAuthenticated()
+                    );
+      allow delete: if true; // Simple deletion enabled as requested
+    }
+
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow write: if isOwner(userId) && isValidUser(request.resource.data);
+    }
+  }
+}
